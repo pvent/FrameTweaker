@@ -12,19 +12,35 @@ local frameList = {
     }
 }
 
+local needsReapply = false
+
+-- Protected frames (action bars, unit frames) cannot be moved by addons in combat.
+local function IsLocked(obj)
+    return InCombatLockdown() and obj.IsProtected and obj:IsProtected()
+end
+
+local function WarnLocked()
+    DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[FrameTweaker]|r That frame cannot be changed in combat.")
+end
+
+-- Positions live in FrameTweakerDB. Keep them out of the client's layout cache too, or the
+-- moved position would come back as the "default" after a relog.
+local function ClearUserPlaced(obj)
+    if obj.SetUserPlaced and obj.SetMovable then
+        obj:SetMovable(true) -- SetUserPlaced errors on frames that are not movable
+        obj:SetUserPlaced(false)
+    end
+end
+
 local function CacheDefaultPosition(frameName)
     local obj = _G[frameName]
     if obj and type(obj) == "table" and obj.GetPoint and not defaultFramePositions[frameName] then
-        local point, relTo, relPoint, x, y = obj:GetPoint(1)
-        if point then
-            defaultFramePositions[frameName] = {
-                point = point,
-                relativeTo = relTo and relTo:GetName() or "UIParent",
-                relativePoint = relPoint,
-                x = x or 0,
-                y = y or 0,
-                scale = obj:GetScale() or 1.0
-            }
+        local points = {}
+        for i = 1, obj:GetNumPoints() do
+            points[i] = { obj:GetPoint(i) }
+        end
+        if #points > 0 then
+            defaultFramePositions[frameName] = { points = points, scale = obj:GetScale() or 1.0 }
         end
     end
 end
@@ -36,13 +52,14 @@ local function ApplyFramePosition(frameName)
 
     if obj and type(obj) == "table" and obj.SetPoint then
         if obj.__ft_moving or obj.isDragging or obj.isTweakingPosition then return end
+        if IsLocked(obj) then
+            needsReapply = true
+            return
+        end
         obj.__ft_moving = true
 
         CacheDefaultPosition(frameName)
-
-        if obj.SetUserPlaced then
-            obj:SetUserPlaced(true)
-        end
+        ClearUserPlaced(obj)
 
         obj:ClearAllPoints()
         local relTo = _G[settings.relativeTo] or UIParent
@@ -66,6 +83,10 @@ local function HookFramePersistence(frameName)
         hooksecurefunc(obj, "SetPoint", function(self, ...)
             if self.__ft_moving or self.isDragging or self.isTweakingPosition then return end
             if FrameTweakerDB and FrameTweakerDB[frameName] then
+                if IsLocked(self) then
+                    needsReapply = true
+                    return
+                end
                 self.__ft_moving = true
                 self:ClearAllPoints()
                 local settings = FrameTweakerDB[frameName]
@@ -103,6 +124,7 @@ end
 local dbFrame = CreateFrame("Frame")
 dbFrame:RegisterEvent("ADDON_LOADED")
 dbFrame:RegisterEvent("PLAYER_LOGIN")
+dbFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 dbFrame:SetScript("OnEvent", function(self, event, loadedAddon)
     if event == "ADDON_LOADED" then
@@ -113,6 +135,9 @@ dbFrame:SetScript("OnEvent", function(self, event, loadedAddon)
             end
         end
     elseif event == "PLAYER_LOGIN" then
+        ApplyAllSavedPositions()
+    elseif event == "PLAYER_REGEN_ENABLED" and needsReapply then
+        needsReapply = false
         ApplyAllSavedPositions()
     end
 end)
@@ -263,6 +288,7 @@ end
 
 draggerFrame:SetScript("OnDragStart", function(self)
     if not targetFrame then return end
+    if IsLocked(targetFrame) then WarnLocked() return end
     targetFrame.isDragging = true
     targetFrame:StartMoving()
     self:SetScript("OnUpdate", function()
@@ -272,7 +298,7 @@ end)
 
 draggerFrame:SetScript("OnDragStop", function(self)
     self:SetScript("OnUpdate", nil)
-    if targetFrame then
+    if targetFrame and targetFrame.isDragging then
         targetFrame:StopMovingOrSizing()
         targetFrame.isDragging = nil
         if SyncUIControls then SyncUIControls(true) end
@@ -593,18 +619,34 @@ local sliderX, inputX = CreatePropertyRow("FTE_X", "X Offset", -35, -1000, 1000,
 local sliderY, inputY = CreatePropertyRow("FTE_Y", "Y Offset", -85, -1000, 1000, 1)
 local sliderScale, inputScale = CreatePropertyRow("FTE_Scale", "Scale (0.2 - 3.0)", -135, 0.2, 3.0, 0.05)
 
+-- Anchor relative to UIParent. Frames anchored elsewhere are converted to the equivalent
+-- position first, otherwise they would jump on the first change.
+local function GetUIParentAnchor(frame)
+    local point, relTo, relPoint, x, y = frame:GetPoint(1)
+    if point and frame:GetNumPoints() == 1 and (relTo == UIParent or (not relTo and frame:GetParent() == UIParent)) then
+        return point, relPoint or point, x or 0, y or 0
+    end
+    local centerX, centerY = frame:GetCenter()
+    if not centerX then
+        return point or "CENTER", relPoint or point or "CENTER", x or 0, y or 0
+    end
+    local ratio = UIParent:GetEffectiveScale() / frame:GetEffectiveScale()
+    local uiX, uiY = UIParent:GetCenter()
+    return "CENTER", "CENTER", centerX - uiX * ratio, centerY - uiY * ratio
+end
+
 SaveTargetFrameState = function()
     if not targetFrame or not IsFrameValid(targetFrame) then return end
     local frameName
     pcall(function() frameName = targetFrame:GetName() end)
     if not frameName then return end
 
-    if targetFrame.SetUserPlaced then
-        targetFrame:SetUserPlaced(true)
+    if not IsLocked(targetFrame) then
+        ClearUserPlaced(targetFrame)
     end
 
-    local point, relativeTo, relativePoint, xOfs, yOfs
-    pcall(function() point, relativeTo, relativePoint, xOfs, yOfs = targetFrame:GetPoint(1) end)
+    local point, relativePoint, xOfs, yOfs
+    pcall(function() point, relativePoint, xOfs, yOfs = GetUIParentAnchor(targetFrame) end)
 
     FrameTweakerDB[frameName] = {
         point = point or "CENTER",
@@ -621,14 +663,15 @@ end
 
 local function ApplyTransformsFromUI()
     if not targetFrame or isUpdatingUI or not IsFrameValid(targetFrame) then return end
+    if IsLocked(targetFrame) then WarnLocked() return end
 
     local x = tonumber(inputX:GetText()) or sliderX:GetValue()
     local y = tonumber(inputY:GetText()) or sliderY:GetValue()
     local scale = tonumber(inputScale:GetText()) or sliderScale:GetValue()
 
-    local point, relativeTo, relativePoint = "CENTER", UIParent, "CENTER"
+    local point, relativePoint = "CENTER", "CENTER"
     pcall(function()
-        local p, rTo, rPoint = targetFrame:GetPoint(1)
+        local p, rPoint = GetUIParentAnchor(targetFrame)
         if p then
             point = p
             relativePoint = rPoint or p
@@ -636,9 +679,6 @@ local function ApplyTransformsFromUI()
     end)
 
     targetFrame.isTweakingPosition = true
-    if targetFrame.SetUserPlaced then
-        targetFrame:SetUserPlaced(true)
-    end
     targetFrame:ClearAllPoints()
     targetFrame:SetPoint(point, UIParent, relativePoint, x, y)
     targetFrame:SetScale(scale)
@@ -651,19 +691,22 @@ end
 local function ResetFrameToBase(frameName)
     if not frameName then return end
 
+    local obj = _G[frameName]
+    if obj and IsFrameValid(obj) and IsLocked(obj) then WarnLocked() return end
+
     if FrameTweakerDB then
         FrameTweakerDB[frameName] = nil
     end
 
-    local obj = _G[frameName]
     if obj and IsFrameValid(obj) then
         obj.isTweakingPosition = true
         
         local def = defaultFramePositions[frameName]
         obj:ClearAllPoints()
         if def then
-            local relTo = _G[def.relativeTo] or UIParent
-            obj:SetPoint(def.point, relTo, def.relativePoint, def.x, def.y)
+            for _, p in ipairs(def.points) do
+                obj:SetPoint(p[1], p[2] or obj:GetParent() or UIParent, p[3], p[4], p[5])
+            end
             obj:SetScale(def.scale or 1.0)
         else
             if obj:IsUserPlaced() then
@@ -705,6 +748,7 @@ btnResetScale:SetPoint("BOTTOMRIGHT", editorFrame, "BOTTOMRIGHT", -15, 12)
 btnResetScale:SetText("Reset Scale")
 btnResetScale:SetScript("OnClick", function()
     if not targetFrame or not IsFrameValid(targetFrame) then return end
+    if IsLocked(targetFrame) then WarnLocked() return end
     targetFrame:SetScale(1.0)
     sliderScale:SetValue(1.0)
     ApplyTransformsFromUI()
@@ -716,7 +760,7 @@ SyncUIControls = function(fromFrameState)
 
     local xOfs, yOfs, currentScale
     pcall(function()
-        local _, _, _, x, y = targetFrame:GetPoint(1)
+        local _, _, x, y = GetUIParentAnchor(targetFrame)
         xOfs = x
         yOfs = y
         currentScale = targetFrame:GetScale()
@@ -821,9 +865,11 @@ end
 
 OpenEditorForFrame = function(frame)
     if not IsFrameValid(frame) then return end
+    if IsLocked(frame) then WarnLocked() return end
     
     local name
     pcall(function() name = frame:GetName() end)
+    if name then CacheDefaultPosition(name) end -- before anything moves it
     editorTitle:SetText(name or "<Unnamed Frame>")
 
     AttachDragger(frame)
@@ -848,7 +894,12 @@ local UICategories = {
 }
 
 local categoryExpanded = {}
-for cat in pairs(UICategories) do categoryExpanded[cat] = false end
+local categoryNames = {}
+for cat in pairs(UICategories) do
+    categoryExpanded[cat] = false
+    table.insert(categoryNames, cat)
+end
+table.sort(categoryNames)
 
 local bTitle = browserFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 bTitle:SetPoint("TOPLEFT", browserFrame, "TOPLEFT", 12, -10)
@@ -904,7 +955,8 @@ RenderCategoryTree = function()
     local filterText = searchBox:GetText():lower()
     local isFiltering = (filterText ~= "")
 
-    for category, frameListCat in pairs(UICategories) do
+    for _, category in ipairs(categoryNames) do
+        local frameListCat = UICategories[category]
         local hasMatchingChild = false
         if isFiltering then
             for _, frameName in ipairs(frameListCat) do
