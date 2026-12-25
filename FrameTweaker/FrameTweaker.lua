@@ -64,7 +64,7 @@ local function ApplyFramePosition(frameName)
         obj:ClearAllPoints()
         local relTo = _G[settings.relativeTo] or UIParent
         obj:SetPoint(settings.point or "CENTER", relTo, settings.relativePoint or "CENTER", settings.x or 0, settings.y or 0)
-        if settings.scale then
+        if settings.scale and settings.scale > 0 then
             obj:SetScale(settings.scale)
         end
 
@@ -92,7 +92,7 @@ local function HookFramePersistence(frameName)
                 local settings = FrameTweakerDB[frameName]
                 local relTo = _G[settings.relativeTo] or UIParent
                 self:SetPoint(settings.point or "CENTER", relTo, settings.relativePoint or "CENTER", settings.x or 0, settings.y or 0)
-                if settings.scale then
+                if settings.scale and settings.scale > 0 then
                     self:SetScale(settings.scale)
                 end
                 self.__ft_moving = false
@@ -144,7 +144,7 @@ end)
 
 if ShowUIPanel then
     hooksecurefunc("ShowUIPanel", function(frame)
-        if frame and frame.GetName then
+        if frame and frame.GetName and not (frame.IsForbidden and frame:IsForbidden()) then
             local name = frame:GetName()
             if name and FrameTweakerDB and FrameTweakerDB[name] then
                 HookFramePersistence(name)
@@ -304,6 +304,12 @@ draggerFrame:SetScript("OnDragStop", function(self)
         if SyncUIControls then SyncUIControls(true) end
         if SaveTargetFrameState then SaveTargetFrameState() end
     end
+end)
+
+-- Fires just before combat lockdown: finish any drag while the frame can still be changed.
+draggerFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+draggerFrame:SetScript("OnEvent", function(self)
+    self:GetScript("OnDragStop")(self)
 end)
 
 -------------------------------------------------------------------------------
@@ -668,6 +674,7 @@ local function ApplyTransformsFromUI()
     local x = tonumber(inputX:GetText()) or sliderX:GetValue()
     local y = tonumber(inputY:GetText()) or sliderY:GetValue()
     local scale = tonumber(inputScale:GetText()) or sliderScale:GetValue()
+    scale = math.max(0.2, math.min(3.0, scale)) -- SetScale errors on values <= 0
 
     local point, relativePoint = "CENTER", "CENTER"
     pcall(function()
@@ -710,7 +717,7 @@ local function ResetFrameToBase(frameName)
             obj:SetScale(def.scale or 1.0)
         else
             if obj:IsUserPlaced() then
-                obj:SetUserPlaced(false)
+                ClearUserPlaced(obj)
             end
             if UpdateUIPanelPositions then
                 UpdateUIPanelPositions()
