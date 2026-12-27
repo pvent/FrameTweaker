@@ -189,11 +189,24 @@ end
 
 ---------------------------------------------------------------- undo / redo
 
-local function pushUndo(frameName, before, after)
+local function sameEntry(a, b)
+    if not a or not b then return a == b end
+    return a.point == b.point and a.relativePoint == b.relativePoint and a.x == b.x and a.y == b.y and a.scale == b.scale
+end
+
+-- Changes with the same gesture (one slider drag) become a single undo step.
+local function pushUndo(frameName, before, after, gesture)
+    if sameEntry(before, after) then return end
+    local last = undoStack[#undoStack]
+    if gesture and last and last.gesture == gesture and last.frameName == frameName then
+        last.after = ns.CopyFrameEntry(after)
+        return
+    end
     undoStack[#undoStack + 1] = {
         frameName = frameName,
         before = ns.CopyFrameEntry(before),
         after = ns.CopyFrameEntry(after),
+        gesture = gesture,
     }
     if #undoStack > MAX_UNDO then
         table.remove(undoStack, 1)
@@ -257,7 +270,7 @@ function ns.Redo()
     return true
 end
 
-function ns.SaveFrameState(frame, recordUndo)
+function ns.SaveFrameState(frame, recordUndo, gesture)
     if not frame or not ns.IsFrameValid(frame) then return end
     local frameName
     pcall(function() frameName = frame:GetName() end)
@@ -283,7 +296,7 @@ function ns.SaveFrameState(frame, recordUndo)
     frames[frameName] = after
 
     if recordUndo ~= false then
-        pushUndo(frameName, before, after)
+        pushUndo(frameName, before, after, gesture)
     end
 
     ns.HookFramePersistence(frameName)

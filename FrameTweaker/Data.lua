@@ -1,7 +1,7 @@
 -- SavedVariables, profiles, defaults and UI frame categories for FrameTweaker.
 local _, ns = ...
 
-ns.VERSION = "2.0.0"
+ns.VERSION = "2.0.1"
 
 ns.DEFAULTS = {
     snapToGrid = false,

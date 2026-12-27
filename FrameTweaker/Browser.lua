@@ -17,6 +17,7 @@ local sliderX, inputX
 local sliderY, inputY
 local sliderScale, inputScale
 local isUpdatingUI = false
+local gesture = 0 -- one per slider drag, typed value or button press
 
 local function refreshUndoButtons()
     if undoBtn then
@@ -60,7 +61,7 @@ local function applyTransformsFromUI()
     target:SetScale(scale)
     target.isTweakingPosition = nil
 
-    ns.SaveFrameState(target, true)
+    ns.SaveFrameState(target, true, gesture)
     ns.SyncUIControls(false)
 end
 
@@ -332,12 +333,14 @@ local function createPropertyRow(parent, labelText, yOfs, minVal, maxVal, step, 
     editBox:SetScript("OnEnterPressed", function(self)
         local val = tonumber(self:GetText())
         if val then
+            gesture = gesture + 1
             holder.slider:SetValue(math.max(minVal, math.min(maxVal, val)))
             applyTransformsFromUI()
         end
         self:ClearFocus()
     end)
 
+    holder.slider:SetScript("OnMouseDown", function() gesture = gesture + 1 end)
     holder.slider:SetScript("OnValueChanged", function(_, val)
         holder.valText:SetText(fmt and fmt(val) or tostring(math.floor(val + 0.5)))
         if not isUpdatingUI then
@@ -432,6 +435,7 @@ function ns.CreateBrowser()
         local target = ns.targetFrame
         if not target or not ns.IsFrameValid(target) then return end
         if ns.IsLocked(target) then ns.WarnLocked() return end
+        gesture = gesture + 1
         target:SetScale(1.0)
         sliderScale:SetValue(1.0)
         applyTransformsFromUI()
