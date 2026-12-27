@@ -1,7 +1,14 @@
 ## Interface: 20503
 ## Title: FrameTweaker
-## Notes: Position, scale, drag, and tweak UI frames with persistent savings.
-## Author: Clunker
+## Notes: Position, scale, drag, and tweak UI frames with persistent profiles, undo, and snap-to-grid.
+## Author: pvent
+## Version: 2.0.0
 ## SavedVariables: FrameTweakerDB
 
-FrameTweaker.lua
+Data.lua
+Widgets.lua
+Persistence.lua
+Inspector.lua
+Browser.lua
+Options.lua
+Core.lua
